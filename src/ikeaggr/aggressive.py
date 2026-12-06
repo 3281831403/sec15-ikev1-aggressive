@@ -18,7 +18,7 @@ PAYLOAD_KEYS = ("sa", "ke", "nonce", "id", "hash")
 PROPOSAL_KEYS = ("number", "protocol", "encr", "hash", "auth", "group", "lifetime")
 POLICY_PROPOSAL_KEYS = ("encr", "hash", "auth", "group", "max_lifetime")
 POLICY_KEYS = ("proposals", "psk", "peer_id")
-COOKIE = re.compile(r"^[0-9a-f]{14,16}$")
+COOKIE = re.compile(r"^[0-9a-f]{16}$")
 KE = re.compile(r"^(?:[0-9a-f]{2}){32,128}$")
 NONCE = re.compile(r"^(?:[0-9a-f]{2}){8,32}$")
 HASH64 = re.compile(r"^[0-9a-f]{64}$")
@@ -89,17 +89,16 @@ def profile():
 def _proposal(raw):
     _mapping(raw, PROPOSAL_KEYS)
     number = _int(raw["number"], 1, 255)
-    if raw["protocol"] != 1:
-        _fail()
+    _int(raw["protocol"], 1, 1)
     if raw["encr"] not in ENCR:
         _fail()
     if raw["hash"] not in HASHES:
         _fail()
     if raw["auth"] not in AUTH:
         _fail()
-    if raw["group"] not in (2, 5, 14):
+    if raw["group"] not in GROUPS:
         _fail()
-    lifetime = _int(raw["lifetime"], 1, 86400)
+    lifetime = _int(raw["lifetime"], 60, 86400)
     return {
         "number": number,
         "protocol": 1,
@@ -122,6 +121,8 @@ def _identity(raw):
         value = _text(raw["value"], FQDN)
     elif kind == "ufqdn":
         value = _text(raw["value"], MAILBOX)
+        if "@" not in value:
+            _fail()
     else:
         value = _text(raw["value"], KEYID)
     return {"type": kind, "value": value}
@@ -130,15 +131,17 @@ def _identity(raw):
 def decode_message(message):
     """Validate the aggressive mode message and normalize its payload."""
     _mapping(message, MESSAGE_KEYS)
-    if message["version"] not in (4, 5):
-        _fail()
+    _int(message["version"], 4, 4)
+    _int(message["exchange"], 4, 4)
     flags = _int(message["flags"], 0, 7)
     cookie_i = _text(message["cookie_i"], COOKIE)
     cookie_r = _text(message["cookie_r"], COOKIE)
-    if message["message_id"] != 0:
-        _fail()
+    _int(message["message_id"], 0, 0)
     payload = _mapping(message["payload"], PAYLOAD_KEYS)
-    proposals = [_proposal(item) for item in _items(payload["sa"], 1, MAX_PROPOSALS * 2)]
+    proposals = [_proposal(item) for item in _items(payload["sa"], 1, MAX_PROPOSALS)]
+    numbers = [item["number"] for item in proposals]
+    if len(set(numbers)) != len(numbers):
+        _fail()
     ke = _text(payload["ke"], KE)
     nonce = _text(payload["nonce"], NONCE)
     identity = _identity(payload["id"])
@@ -205,8 +208,8 @@ def select_proposal(decoded, policy):
     checked = _policy(policy)
     offered = sorted(decoded["message"]["proposals"], key=lambda item: item["number"])
     chosen = None
-    for proposal in offered:
-        for index, wanted in enumerate(checked["proposals"]):
+    for index, wanted in enumerate(checked["proposals"]):
+        for proposal in offered:
             if (
                 proposal["encr"] == wanted["encr"]
                 and proposal["hash"] == wanted["hash"]
@@ -275,7 +278,7 @@ def verify_hash(identified, nonce_r):
             "id_value": message["id"]["value"],
         }
     )
-    if len(message["hash"]) != 64:
+    if len(message["hash"]) != 64 or message["hash"] != expected:
         return _rejected("verify", "bad_hash")
     state = dict(identified)
     state["state"] = "verified"
